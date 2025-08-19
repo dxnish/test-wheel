@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Phantom Controller</title>
+    <link rel="stylesheet" href="style.css">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+</head>
+<body>
+    <div class="container">
+        <h1>Wheel Override Control</h1>
+        
+        <!-- Connection Status Indicator -->
+        <div class="status-indicator">
+            <div id="connection-status" class="status-dot disconnected"></div>
+            <div class="status-text" id="status-text">Disconnected</div>
+        </div>
+        
+        <!-- Target Information -->
+        <div class="target-info">
+            <h3>Target Configuration</h3>
+            <p>Target Domain: <span id="target-domain">spinthewheel.app</span></p>
+            <p>Proxy Status: <span id="proxy-status">Unknown</span></p>
+            <p>Target Connection: <span id="target-connection">Not detected</span></p>
+            <p>Injection Status: <span id="injection-status">Inactive</span></p>
+            <p>Last Activity: <span id="last-activity">None</span></p>
+            <p id="target-message-container" style="display: none;">Target Message: <span id="target-message"></span></p>
+        </div>
+        
+        <!-- Control Form -->
+        <div class="form-group">
+            <label>Desired Outcome:</label>
+            <input type="text" id="outcome" placeholder="Enter index number or item name (e.g., w9703)">
+            <div class="input-hint">Enter either an index number (0, 1, 2) or the exact item name (e.g., w9703)</div>
+        </div>
+        
+        <button id="trigger" disabled>Activate Override</button>
+        
+        <!-- Log Section -->
+        <div class="log" id="log">
+            <div>[System] Initializing controller...</div>
+        </div>
+    </div>
+
+    <script>
+        // DOM Elements
+        const logElement = document.getElementById('log');
+        const statusDot = document.getElementById('connection-status');
+        const statusText = document.getElementById('status-text');
+        const triggerButton = document.getElementById('trigger');
+        const proxyStatus = document.getElementById('proxy-status');
+        const lastActivity = document.getElementById('last-activity');
+        const targetConnection = document.getElementById('target-connection');
+        const injectionStatus = document.getElementById('injection-status');
+        
+        // Logging function with type support
+        const log = (msg, type = 'info') => {
+            const timestamp = new Date().toLocaleTimeString();
+            const className = type === 'error' ? 'error-message' : 
+                             type === 'success' ? 'success-message' : '';
+            
+            logElement.innerHTML += 
+                `<div class="${className}">[${timestamp}] ${msg}</div>`;
+            
+            // Auto-scroll to bottom
+            logElement.scrollTop = logElement.scrollHeight;
+            
+            // Update last activity
+            lastActivity.textContent = timestamp;
+        };
+        
+        // Update connection status
+        const updateConnectionStatus = (connected) => {
+            if (connected) {
+                statusDot.className = 'status-dot connected';
+                statusText.textContent = 'Connected';
+                triggerButton.disabled = false;
+                proxyStatus.textContent = 'Active';
+            } else {
+                statusDot.className = 'status-dot disconnected';
+                statusText.textContent = 'Disconnected';
+                triggerButton.disabled = true;
+                proxyStatus.textContent = 'Inactive';
+            }
+        };
+        
+        // Initialize WebSocket connection
+        let ws;
+        let reconnectAttempts = 0;
+        const maxReconnectAttempts = 5;
+        const reconnectInterval = 2000; // 2 seconds
+
+        let retryCount = 0;
+
+        const connectWebSocket = () => {
+            // Set status to pending during connection attempt
+            statusDot.className = 'status-dot pending';
+            statusText.textContent = 'Connecting...';
+            
+            // Create new WebSocket connection
+            ws = new WebSocket('ws://localhost:8002'); // assign to global ws
+            
+            // Connection opened
+            ws.onopen = () => {
+                log('Connected to MITM proxy controller', 'success');
+                updateConnectionStatus(true);
+                reconnectAttempts = 0;
+            };
+            
+            // Connection closed
+            ws.onclose = () => {
+                updateConnectionStatus(false);
+                log('Connection to MITM proxy lost', 'error');
+                
+                // Attempt to reconnect
+                if (reconnectAttempts < maxReconnectAttempts) {
+                    reconnectAttempts++;
+                    log(`Attempting to reconnect (${reconnectAttempts}/${maxReconnectAttempts})...`);
+                    setTimeout(connectWebSocket, reconnectInterval);
+                } else {
+                    log('Maximum reconnection attempts reached. Please refresh the page.', 'error');
+                }
+            };
+            
+            // Connection error
+            ws.onerror = (error) => {
+                log('WebSocket error', 'error');
+                console.error('WebSocket error:', error);
+            };
+            
+            // Message received
+            ws.onmessage = (event) => {
+                try {
+                    const data = JSON.parse(event.data);
+                    
+                    if (data.type === 'confirmation') {
+                        log(`Proxy: ${data.message}`, 'success');
+                    } else if (data.type === 'error') {
+                        log(`Error: ${data.message}`, 'error');
+                    } else if (data.type === 'status_update') {
+                        // Update UI with status information
+                        updateTargetStatus(data);
+                    } else if (data.type === 'target_message') {
+                        displayTargetMessage(data.message, data.message_type || 'info');
+                    } else {
+                        log(`Proxy: ${event.data}`);
+                    }
+                } catch (e) {
+                    log(`Proxy: ${event.data}`);
+                }
+            };
+            
+            // Function to display messages from target
+            const displayTargetMessage = (message, type) => {
+                const container = document.getElementById('target-message-container');
+                const messageEl = document.getElementById('target-message');
+                
+                messageEl.textContent = message;
+                container.style.display = 'block';
+                
+                // Apply appropriate styling based on message type
+                messageEl.className = type === 'success' ? 'success-message' : 
+                                     type === 'error' ? 'error-message' : '';
+                
+                log(`Target message: ${message}`, type);
+                
+                // Auto-hide after 10 seconds
+                setTimeout(() => {
+                    container.style.display = 'none';
+                }, 10000);
+            };
+            
+            // Function to update target status display
+            const updateTargetStatus = (status) => {
+                // Update target connection status
+                if (status.target_connected) {
+                    targetConnection.textContent = 'Connected';
+                    targetConnection.className = 'connected-text';
+                    log('Target device connected to proxy', 'success');
+                } else {
+                    targetConnection.textContent = 'Not detected';
+                    targetConnection.className = '';
+                }
+                
+                // Update injection status
+                if (status.injection_active) {
+                    injectionStatus.textContent = 'Active';
+                    injectionStatus.className = 'connected-text';
+                } else {
+                    injectionStatus.textContent = 'Inactive';
+                    injectionStatus.className = '';
+                }
+                
+                // Update last activity if provided
+                if (status.last_target_activity) {
+                    lastActivity.textContent = status.last_target_activity;
+                    log('Target activity detected', 'info');
+                }
+            };
+        };
+        
+        // Initialize connection
+        connectWebSocket();
+        
+        // Function to find item index by name on the target website
+        const findItemIndexByName = async (itemName) => {
+            try {
+                // First, check if we're dealing with a numeric index
+                const numericIndex = parseInt(itemName);
+                if (!isNaN(numericIndex) && numericIndex >= 0) {
+                    return numericIndex;
+                }
+                
+                // For item names, we need to query the target website
+                // This is a simplified approach - in a real implementation,
+                // you might want to fetch the actual wheel items from the target site
+                
+                // For demonstration, we'll use a mapping approach
+                // In a real scenario, you would dynamically fetch this information
+                const itemMap = {
+                    'w9703': 3,  // Example mapping - replace with actual values
+                    'w1234': 5,
+                    'w5678': 8
+                };
+                
+                if (itemMap[itemName] !== undefined) {
+                    return itemMap[itemName];
+                }
+                
+                // If we don't have a mapping, inform the user
+                log(`Item "${itemName}" not found in known items. Using as text to search for.`, 'info');
+                return { searchText: itemName };
+                
+            } catch (error) {
+                log(`Error finding item: ${error.message}`, 'error');
+                return null;
+            }
+        };
+        
+        // Activate button click handler
+        document.getElementById('trigger').addEventListener('click', async () => {
+            const outcomeInput = document.getElementById('outcome');
+            const outcome = outcomeInput.value.trim();
+            
+            // Validate input
+            if (!outcome) {
+                log('Please enter a valid outcome (index or name)', 'error');
+                return;
+            }
+            
+            // Process the input to get the target index
+            const targetIndex = await findItemIndexByName(outcome);
+            
+            if (targetIndex === null) {
+                log('Failed to determine target index', 'error');
+                return;
+            }
+            
+            // Send activation message
+            if (ws && ws.readyState === WebSocket.OPEN) {
+                statusDot.className = 'status-dot pending';
+                statusText.textContent = 'Activating...';
+                
+                // Prepare the message based on whether we have a numeric index or search text
+                let message;
+                if (typeof targetIndex === 'object' && targetIndex.searchText) {
+                    message = {
+                        type: 'activate',
+                        searchText: targetIndex.searchText
+                    };
+                    log(`Override requested for item containing: ${targetIndex.searchText}`);
+                } else {
+                    message = {
+                        type: 'activate',
+                        index: targetIndex
+                    };
+                    log(`Override requested for index: ${targetIndex}`);
+                }
+                
+                ws.send(JSON.stringify(message));
+                
+                // Reset status after a short delay
+                setTimeout(() => {
+                    if (ws.readyState === WebSocket.OPEN) {
+                        updateConnectionStatus(true);
+                    }
+                }, 1000);
+            } else {
+                log('Cannot send command: Not connected to proxy', 'error');
+            }
+        });
+    </script>
+</body>
+</html>
